@@ -10,6 +10,30 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Fraunces:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <!-- Firebase SDK -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
+        import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, onAuthStateChanged, GoogleAuthProvider, signInWithPopup } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
+        import { getFirestore, collection, doc, setDoc, getDoc, getDocs, updateDoc, deleteDoc } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
+        
+        // Firebase configuration
+        const firebaseConfig = {
+            apiKey: "AIzaSyC_WLEkAou7lXRA6j-sCZup8uPvWRE2ZUE",
+            authDomain: "safe-home-check.firebaseapp.com",
+            projectId: "safe-home-check",
+            storageBucket: "safe-home-check.firebasestorage.app",
+            messagingSenderId: "463748632623",
+            appId: "1:463748632623:web:6547d57e6678d2ac8b36da"
+        };
+        
+        // Initialize Firebase
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+        
+        // Export for use in main script
+        window.firebaseApp = { app, auth, db, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, collection, doc, setDoc, getDoc, getDocs, updateDoc, deleteDoc };
+    </script>
     <style>
         :root {
             --primary: #1B4D3E;
@@ -1448,7 +1472,7 @@
         </div>
     </div>
 
-    <script>
+    <script type="module">
         // ============ STATE MANAGEMENT ============
         const APP_KEY = 'safehome_check_data';
         
@@ -1483,8 +1507,38 @@
             renderSuggestedItems();
             updateDashboardDate();
             
-            if (state.user) {
-                showPage('dashboard');
+            // Listen for Firebase auth state changes
+            if (window.firebaseApp) {
+                const { onAuthStateChanged, auth, db, doc, getDoc } = window.firebaseApp;
+                onAuthStateChanged(auth, async (user) => {
+                    if (user) {
+                        // User is logged in, fetch their data
+                        try {
+                            const userDoc = await getDoc(doc(db, 'users', user.uid));
+                            if (userDoc.exists()) {
+                                const userData = userDoc.data();
+                                state.user = { id: user.uid, name: userData.name, email: userData.email };
+                                await loadUserChecklists();
+                                saveState();
+                                showPage('dashboard');
+                            }
+                        } catch (error) {
+                            console.error('Error fetching user data:', error);
+                        }
+                    } else {
+                        // User is logged out
+                        if (state.user && !state.user.password) {
+                            // Was logged in with Firebase, clear state
+                            state.user = null;
+                            state.checklists = [];
+                            localStorage.removeItem(APP_KEY);
+                        }
+                    }
+                });
+            } else {
+                if (state.user) {
+                    showPage('dashboard');
+                }
             }
         }
 
@@ -1587,12 +1641,134 @@
             }
         }
 
-        function handleLogout() {
-            state.user = null;
-            state.checklists = [];
-            localStorage.removeItem(APP_KEY);
-            showPage('landing');
-            showToast('Signed out successfully', 'success');
+        // ============ AUTH (Firebase) ============
+        async function handleSignup(e) {
+            e.preventDefault();
+            
+            const name = document.getElementById('signupName').value;
+            const email = document.getElementById('signupEmail').value;
+            const password = document.getElementById('signupPassword').value;
+            const confirm = document.getElementById('signupConfirm').value;
+            
+            if (password !== confirm) {
+                showToast('Passwords do not match', 'error');
+                return;
+            }
+            
+            if (password.length < 6) {
+                showToast('Password must be at least 6 characters', 'error');
+                return;
+            }
+            
+            try {
+                const { createUserWithEmailAndPassword, auth, db, doc, setDoc } = window.firebaseApp;
+                const userCredential = await createUserWithEmailAndPassword(auth, email, password);
+                const user = userCredential.user;
+                
+                // Store user data in Firestore
+                await setDoc(doc(db, 'users', user.uid), {
+                    name: name,
+                    email: email,
+                    createdAt: new Date().toISOString()
+                });
+                
+                state.user = { id: user.uid, name, email };
+                await loadUserChecklists();
+                saveState();
+                showToast('Account created successfully!', 'success');
+                showPage('dashboard');
+            } catch (error) {
+                console.error('Signup error:', error);
+                showToast(error.message || 'Failed to create account', 'error');
+            }
+        }
+
+        async function handleLogin(e) {
+            e.preventDefault();
+            
+            const email = document.getElementById('loginEmail').value;
+            const password = document.getElementById('loginPassword').value;
+            
+            try {
+                const { signInWithEmailAndPassword, auth, db, doc, getDoc } = window.firebaseApp;
+                const userCredential = await signInWithEmailAndPassword(auth, email, password);
+                const user = userCredential.user;
+                
+                // Get user data from Firestore
+                const userDoc = await getDoc(doc(db, 'users', user.uid));
+                
+                if (userDoc.exists()) {
+                    const userData = userDoc.data();
+                    state.user = { id: user.uid, name: userData.name, email: userData.email };
+                    await loadUserChecklists();
+                    saveState();
+                    showToast('Welcome back!', 'success');
+                    showPage('dashboard');
+                } else {
+                    state.user = { id: user.uid, name: user.email.split('@')[0], email: user.email };
+                    await loadUserChecklists();
+                    saveState();
+                    showToast('Welcome back!', 'success');
+                    showPage('dashboard');
+                }
+            } catch (error) {
+                console.error('Login error:', error);
+                showToast(error.message || 'Failed to sign in', 'error');
+            }
+        }
+
+        async function handleLogout() {
+            try {
+                const { signOut, auth } = window.firebaseApp;
+                await signOut(auth);
+                state.user = null;
+                state.checklists = [];
+                localStorage.removeItem(APP_KEY);
+                showPage('landing');
+                showToast('Signed out successfully', 'success');
+            } catch (error) {
+                console.error('Logout error:', error);
+                showToast('Failed to sign out', 'error');
+            }
+        }
+
+        async function loadUserChecklists() {
+            if (!state.user) return;
+            
+            try {
+                const { db, collection, getDocs } = window.firebaseApp;
+                const checklistsRef = collection(db, 'users', state.user.id, 'checklists');
+                const snapshot = await getDocs(checklistsRef);
+                
+                state.checklists = [];
+                snapshot.forEach(doc => {
+                    state.checklists.push({ id: doc.id, ...doc.data() });
+                });
+            } catch (error) {
+                console.error('Error loading checklists:', error);
+            }
+        }
+
+        async function saveChecklistToFirestore(checklist) {
+            if (!state.user) return;
+            
+            try {
+                const { db, doc, setDoc } = window.firebaseApp;
+                await setDoc(doc(db, 'users', state.user.id, 'checklists', checklist.id), checklist);
+            } catch (error) {
+                console.error('Error saving checklist:', error);
+            }
+        }
+
+        async function updateChecklistInFirestore(checklist) {
+            if (!state.user) return;
+            
+            try {
+                const { db, doc, updateDoc } = window.firebaseApp;
+                await updateDoc(doc(db, 'users', state.user.id, 'checklists', checklist.id), checklist);
+            } catch (error) {
+                console.error('Error updating checklist:', error);
+            }
         }
 
         // ============ DASHBOARD ============
@@ -1748,7 +1924,7 @@
             document.querySelectorAll('.suggested-item[data^="custom_"]').forEach(el => el.remove());
         }
 
-        function handleCreateChecklist(e) {
+        async function handleCreateChecklist(e) {
             e.preventDefault();
             
             const name = document.getElementById('tripName').value;
@@ -1805,6 +1981,9 @@
             
             state.checklists.unshift(checklist);
             saveState();
+            
+            // Save to Firestore
+            await saveChecklistToFirestore(checklist);
             
             showToast('Checklist created!', 'success');
             showPage('dashboard');
@@ -1964,13 +2143,16 @@
             }
         }
 
-        function completeChecklist() {
+        async function completeChecklist() {
             const checklist = state.checklists.find(c => c.id === state.currentChecklistId);
             if (!checklist) return;
             
             checklist.status = 'completed';
             checklist.completedAt = new Date().toISOString();
             saveState();
+            
+            // Update in Firestore
+            await updateChecklistInFirestore(checklist);
             
             const content = document.getElementById('executionContent');
             content.innerHTML = `
